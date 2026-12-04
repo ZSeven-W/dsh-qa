@@ -1063,7 +1063,7 @@ function resolveRef(target: QaNodePredicate, observation: QaObservation): string
 
 /** The semantic target an action resolves to a ref, or null when it needs none. */
 function targetOf(action: QaScenarioAction): QaNodePredicate | null {
-  if (action.kind === 'navigate') return null;
+  if (action.kind === 'navigate' || action.kind === 'android_intent') return null;
   if (action.kind === 'scroll' && !('target' in action)) return null;
   if (action.kind === 'visual_click' || action.kind === 'visual_drag' || action.kind === 'visual_scroll') return null;
   return action.target;
@@ -1131,6 +1131,7 @@ function resolveAction(
   // role+name predicate stays untouched (and echoed on the step result).
   const target = (recorded: QaNodePredicate): string => resolveRef(targetOverride ?? recorded, observation);
   if (action.kind === 'navigate') return { kind: 'navigate', url: action.url };
+  if (action.kind === 'android_intent') throw new Error('android_intent must be dispatched without semantic target resolution');
   if (action.kind === 'visual_click' || action.kind === 'visual_drag' || action.kind === 'visual_scroll') {
     throw new Error('visual action must be resolved through the visual grounding path, not resolveAction');
   }
@@ -1260,6 +1261,11 @@ async function resolveStepAction(
   /** QA-BL-073: true when the walk's scoped reads reported the informational scope.nameChanged. */
   scopeNameChanged: boolean;
 }> {
+  if (action.kind === 'android_intent') {
+    // An explicit intent launches an Android component; there is no DOM target
+    // and a preceding scoped view cannot constrain it.
+    return { resolved: action, observation: wholePage, targetResolution: null, scopeNameChanged: false };
+  }
   if (action.kind === 'visual_click' || action.kind === 'visual_drag' || action.kind === 'visual_scroll') {
     return { ...(await resolveVisualStepAction(action, session, visual, wholePage)), scopeNameChanged: false };
   }

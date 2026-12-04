@@ -60,6 +60,12 @@ export interface QaSettleOverride {
 export interface QaScenarioTarget {
   /** How the driver reaches the app under test (fixture URL, app bundle id, or Android package). */
   launch: string;
+  /** Android-only explicit component; additive to the package launch identity. */
+  component?: string;
+  /** Android-only explicit intent action. */
+  androidAction?: string;
+  /** Android-only validated string extras. */
+  extras?: Record<string, string>;
   /**
    * Mobile-only durable device selector (ADDITIVE, schemaVersion stays 1):
    * the iOS simulator UDID or Android device serial the Explore session bound
@@ -147,6 +153,8 @@ export type QaScenarioAction =
   /** Computer-only: press a key (optionally with modifiers) on the resolved target. */
   | { kind: 'key'; target: QaNodePredicate; key: string; modifiers?: string[] }
   | { kind: 'navigate'; url: string }
+  /** Android-only: explicit component launch with validated string extras. */
+  | { kind: 'android_intent'; component: string; extras?: Record<string, string>; action?: string }
   /**
    * Browser scroll-into-view (target only) OR computer container scroll
    * (target + direction + optional amount). The computer form preserves the

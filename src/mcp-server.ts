@@ -44,6 +44,7 @@ import {
 } from './replay/index.ts';
 import type { LoadedReplayDriver, ReplayDriverLoaders } from './replay/index.ts';
 import { writeReports } from './reporters/index.ts';
+import { validateOutputRoot } from './output-root.ts';
 import { captureLatestVisual, QaSessionManager, resolveSettlePolicy, settleStartOverride, toLosslessJson } from './session/index.ts';
 import type { QaSession } from './session/index.ts';
 import { toVisualCaptureInfo, type QaDriverAdapter, type QaVisualObserveOptions } from './session/adapter.ts';
@@ -323,6 +324,9 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
       bundle_id: z.string().optional(),
       device_id: z.string().optional(),
       package_name: z.string().optional(),
+      component: z.string().optional(),
+      android_action: z.string().optional(),
+      extras: z.record(z.string(), z.string()).optional(),
       pid: z.number().int().optional(),
       window_number: z.number().int().optional(),
       window_title: z.string().optional(),
@@ -347,6 +351,9 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
         ...(driver === 'ios' && args.bundle_id !== undefined ? { bundleId: args.bundle_id } : {}),
         ...(driver === 'android' && args.package_name !== undefined ? { packageName: args.package_name } : {}),
         ...(driver === 'android' && args.bundle_id !== undefined ? { packageName: args.bundle_id } : {}),
+        ...(driver === 'android' && args.component !== undefined ? { component: args.component } : {}),
+        ...(driver === 'android' && args.android_action !== undefined ? { action: args.android_action } : {}),
+        ...(driver === 'android' && args.extras !== undefined ? { extras: args.extras } : {}),
         ...(driver === 'computer' && args.bundle_id !== undefined ? { bundleId: args.bundle_id } : {}),
         ...(args.pid === undefined ? {} : { pid: args.pid }),
         ...(args.window_number === undefined ? {} : { windowNumber: args.window_number }),
@@ -402,7 +409,7 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
     {
       owner: z.string().optional(),
       action: z.enum(['click', 'fill', 'press', 'navigate', 'focus', 'type', 'key', 'scroll', 'select', 'hover',
-        'visual_click', 'visual_drag', 'visual_scroll']),
+        'visual_click', 'visual_drag', 'visual_scroll', 'android_intent']),
       ref: z.string().optional(),
       text: z.string().optional(),
       key: z.string().optional(),
@@ -415,6 +422,9 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
       to_description: z.string().optional(),
       capture_sha256: z.string().optional(),
       observation_id: z.string().optional(),
+      component: z.string().optional(),
+      android_action: z.string().optional(),
+      extras: z.record(z.string(), z.string()).optional(),
       point: z.object({ x: z.number().int(), y: z.number().int() }).optional(),
       to: z.object({ x: z.number().int(), y: z.number().int() }).optional(),
     },
@@ -425,7 +435,10 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
         return textResult(await actVisualMCP(owner, manager.session(owner), args));
       }
       let action: any;
-      if (args.action === 'click') {
+      if (args.action === 'android_intent') {
+        if (args.component === undefined) throw new Error('qa_act android_intent requires an explicit component');
+        action = { kind: 'android_intent', component: args.component, ...(args.android_action === undefined ? {} : { action: args.android_action }), ...(args.extras === undefined ? {} : { extras: args.extras }) };
+      } else if (args.action === 'click') {
         if (args.ref === undefined) throw new Error('qa_act click requires ref');
         action = { kind: 'click', ref: args.ref };
       } else if (args.action === 'fill') {
@@ -606,6 +619,7 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
       name: z.string().optional(),
       description: z.string().optional(),
       overwrite: z.boolean().optional(),
+      export_root: z.string().optional(),
     },
     guard(async (args: any) => {
       const result = await exportRecordedScenario(recorder, ownerFrom(args), {
@@ -613,6 +627,7 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
         ...(args.name === undefined ? {} : { name: args.name }),
         ...(args.description === undefined ? {} : { description: args.description }),
         ...(args.overwrite === undefined ? {} : { overwrite: args.overwrite }),
+        ...(args.export_root === undefined ? {} : { exportRoot: args.export_root }),
       });
       return textResult(result);
     }),
@@ -630,6 +645,7 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
     },
     guard(async (args: any) => {
       if (closing) throw new Error('dsh-qa MCP server is shutting down');
+      const outputRoot = await validateOutputRoot(args.outputDir, 'outputDir');
       const scenario = loadScenarioFromPath(args.scenario);
       // One driver factory seam for every driver kind (browser + computer, and
       // later ios/android): the MCP path and the Cordis path share
@@ -653,8 +669,8 @@ export function createQaMcpServer(options: QaMcpServerOptions = {}): QaMcpServer
           visual: { capturesDir: MCP_CAPTURES_DIR },
         });
         const report = await entry.runPromise;
-        if (args.outputDir !== undefined) {
-          await writeReports(report, { directory: args.outputDir });
+        if (outputRoot !== null) {
+          await writeReports(report, { directory: outputRoot });
         }
         return textResult(report);
       } finally {

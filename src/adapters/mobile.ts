@@ -27,6 +27,7 @@ import type {
   QaVisualCapture,
   QaVisualObserveOptions,
 } from '../session/adapter.ts';
+import { androidIntentArgs, androidIntentFromStart, validateAndroidIntentConfig } from '../android-intent.ts';
 import type { MobileObservedIdentity } from './mobile-types.ts';
 import { QaCodeError } from './mobile-types.ts';
 
@@ -256,7 +257,12 @@ export abstract class MobileAdapterBase implements QaDriverAdapter {
   #disposed = false;
 
   protected abstract appIdFromOptions(options?: QaStartOptions): string;
-  protected abstract launchApp(deviceId: string, appId: string): Promise<void>;
+  protected abstract launchApp(deviceId: string, appId: string, options?: QaStartOptions): Promise<void>;
+  /** Android override: exact component + argument-vector extras. iOS refuses. */
+  protected async launchIntent(_deviceId: string, action: Extract<QaAction, { kind: 'android_intent' }>): Promise<QaActionReceipt> {
+    validateAndroidIntentConfig(action);
+    throw new Error(`the ${this.kind} driver does not support android_intent`);
+  }
   protected abstract readNativeObservation(
     deviceId: string,
     options: QaObserveOptions,
@@ -351,7 +357,13 @@ export abstract class MobileAdapterBase implements QaDriverAdapter {
     }
     acquireLease(this.kind, deviceId, owner);
     try {
-      await this.launchApp(deviceId, appId);
+      if (this.kind === 'android') {
+        const intent = androidIntentFromStart(options ?? {});
+        await this.launchApp(deviceId, appId, intent === null ? undefined : { ...options, component: intent.component, ...(intent.action === undefined ? {} : { action: intent.action }), ...(intent.extras === undefined ? {} : { extras: intent.extras }) });
+      } else {
+        if (options?.component !== undefined || options?.extras !== undefined || options?.action !== undefined) throw new Error('Android intent options are Android-only');
+        await this.launchApp(deviceId, appId);
+      }
       this.#sessions.set(owner, emptySession(owner, this.kind, deviceId, appId));
       return { page: { url: appId, title: appId }, headless: false };
     } catch (error) {
@@ -475,6 +487,8 @@ export abstract class MobileAdapterBase implements QaDriverAdapter {
       return rejectReceipt('CROSS_OWNER', `owner ${owner} is bound to a ${session.kind} session, not this ${this.kind} adapter`);
     }
     switch (action.kind) {
+      case 'android_intent':
+        return this.launchIntent(session.deviceId, action);
       case 'navigate':
       case 'select':
       case 'hover':
