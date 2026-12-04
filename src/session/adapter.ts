@@ -375,6 +375,12 @@ export interface QaStartOptions {
   deviceId?: string;
   /** Android-only: exact Android package identity (accepts bundleId as a fallback alias). */
   packageName?: string;
+  /** Android-only: explicit activity component; bypasses monkey package launching. */
+  component?: string;
+  /** Android-only: string intent extras passed as argument-vector --es pairs. */
+  extras?: Readonly<Record<string, string>>;
+  /** Android-only: explicit Android intent action. */
+  action?: string;
   /** Computer-only: exact window number. */
   windowNumber?: number;
   /** Computer-only: exact window title. */
@@ -569,6 +575,8 @@ export type QaAction =
   | { kind: 'fill'; ref: string; text: string }
   | { kind: 'press'; ref: string; key: string }
   | { kind: 'navigate'; url: string }
+  /** Android-only: explicit component launch with validated string extras. */
+  | { kind: 'android_intent'; component: string; extras?: Readonly<Record<string, string>>; action?: string }
   | { kind: 'focus'; ref: string }
   | { kind: 'type'; ref: string; text: string }
   | { kind: 'key'; ref: string; key: string; modifiers?: readonly string[] }

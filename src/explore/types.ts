@@ -219,6 +219,8 @@ export interface QaTrajectorySnapshot {
   driver: QaDriverKind;
   startedAt: string;
   launch: string;
+  /** Android-only explicit component/action/extras, already validated and redacted. */
+  androidIntent: import('../android-intent.ts').AndroidIntentConfig | null;
   /** Computer-only durable window title recorded at start (null otherwise). */
   windowTitle: string | null;
   /** Mobile-only explicit device routing id recorded at start (null otherwise). */
@@ -245,6 +247,8 @@ export interface QaExportExclusion {
     | 'FRESH_OBSERVATION_MISSING'
     | 'OBSERVATION_RECORDING_FAILED'
     | 'ACTION_PAYLOAD_REDACTED'
+    | 'DRIVER_MISMATCH'
+    | 'ACTION_PAYLOAD_INVALID'
     | 'UNSUPPORTED_REPLAY_ACTION'
     | 'TARGET_OBSERVATION_MISSING'
     | 'TARGET_REF_NOT_FOUND'
@@ -265,6 +269,8 @@ export interface QaExportExclusion {
 
 export interface QaRecordExportOptions {
   outputPath: string;
+  /** Optional absolute existing canonical root; confines outputPath without changing legacy defaults. */
+  exportRoot?: string;
   name?: string;
   description?: string;
   overwrite?: boolean;

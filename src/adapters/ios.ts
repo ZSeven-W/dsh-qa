@@ -105,7 +105,7 @@ export class IosAdapter extends MobileAdapterBase {
     return bundleId;
   }
 
-  protected async launchApp(deviceId: string, appId: string): Promise<void> {
+  protected async launchApp(deviceId: string, appId: string, _options?: QaStartOptions): Promise<void> {
     const result = await this.#backend.launchApp(deviceId, appId);
     if (!result.ok) {
       throw new QaCodeError(

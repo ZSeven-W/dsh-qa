@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { projectRedactedJsonValue, redactText } from '../redaction/index.ts';
+import { projectAndroidIntentForReplay } from '../android-intent.ts';
 import { toVisualCaptureInfo } from '../session/adapter.ts';
 import type { QaSettlePolicy } from '../session/settle.ts';
 import type {
@@ -34,6 +35,7 @@ interface MutableTrajectory {
   driver: QaDriverAdapter['kind'];
   startedAt: string;
   launch: string;
+  androidIntent: import('../android-intent.ts').AndroidIntentConfig | null;
   /** Computer-only durable window title recorded at start (null otherwise). */
   windowTitle: string | null;
   /** Mobile-only explicit device routing id recorded at start (null otherwise). */
@@ -143,6 +145,8 @@ function safeReason(error: unknown): string {
   return redactText(raw);
 }
 
+import { androidIntentFromStart, validateAndroidIntentConfig } from '../android-intent.ts';
+
 function launchFrom(options: QaStartOptions | undefined, info: QaSessionInfo, kind: QaDriverAdapter['kind']): string {
   if (kind === 'computer') return options?.bundleId ?? info.page.url;
   if (kind === 'ios') return options?.bundleId ?? info.page.url;
@@ -205,6 +209,14 @@ export class QaTrajectoryRecorder {
       const safeInfo = cloneRedacted(info).value;
       const rawLaunch = launchFrom(options, info, driver);
       const safeLaunch = driver === 'browser' ? projectReplayUrl(rawLaunch) : cloneRedacted(rawLaunch).value;
+      // Android launch intent fields are operational replay selectors: validate
+      // strictly and reject any redaction change rather than silently replaying
+      // a different fixture or retaining private bytes.
+      const rawIntent = driver === 'android' ? androidIntentFromStart(options ?? {}) : null;
+      const safeIntent = rawIntent === null ? null : projectAndroidIntentForReplay(rawIntent);
+      if (rawIntent !== null && JSON.stringify(rawIntent) !== JSON.stringify(safeIntent)) {
+        throw new Error('Android intent launch fields are not safe to record');
+      }
       // The computer window title is a DURABLE selector (the fixture/owner
       // window); the window number, PID, and geometry are deliberately NOT
       // recorded. An empty title is recorded as null, never as a selector.
@@ -223,6 +235,7 @@ export class QaTrajectoryRecorder {
         driver,
         startedAt: new Date().toISOString(),
         launch: safeLaunch,
+        androidIntent: safeIntent,
         windowTitle: safeWindowTitle,
         deviceId: safeDeviceId,
         sequence: 0,
@@ -268,7 +281,7 @@ export class QaTrajectoryRecorder {
     const actionId = 'action-' + trajectory.nextAction++;
     try {
       const aliased = this.#aliasAction(trajectory, action);
-      const safe = action.kind === 'navigate'
+      const safe = action.kind === 'navigate' || action.kind === 'android_intent'
         ? { value: aliased, changed: false }
         : action.kind === 'visual_click' || action.kind === 'visual_drag' || action.kind === 'visual_scroll'
           ? projectVisualAction(aliased as VisualRuntimeAction)
@@ -739,6 +752,7 @@ export class QaTrajectoryRecorder {
       driver: trajectory.driver,
       startedAt: trajectory.startedAt,
       launch: trajectory.launch,
+      androidIntent: trajectory.androidIntent,
       windowTitle: trajectory.windowTitle,
       deviceId: trajectory.deviceId,
       events: trajectory.events,
@@ -758,6 +772,14 @@ export class QaTrajectoryRecorder {
 
   #aliasAction(trajectory: MutableTrajectory, action: QaAction): QaAction {
     if (action.kind === 'navigate') return { kind: 'navigate', url: projectReplayUrl(action.url) };
+    if (action.kind === 'android_intent') {
+      const intent = projectAndroidIntentForReplay({
+        component: action.component,
+        ...(action.action === undefined ? {} : { action: action.action }),
+        ...(action.extras === undefined ? {} : { extras: action.extras }),
+      });
+      return { kind: 'android_intent', ...intent };
+    }
     if (action.kind === 'scroll') {
       if ('ref' in action && 'direction' in action) {
         return {
@@ -908,6 +930,7 @@ export class QaTrajectoryRecorder {
       driver,
       startedAt: new Date().toISOString(),
       launch: '',
+      androidIntent: null,
       windowTitle: null,
       deviceId: null,
       sequence: 0,

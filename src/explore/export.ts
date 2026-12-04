@@ -18,6 +18,8 @@ import {
   QA_TARGET_NOT_UNIQUE,
 } from '../contracts.ts';
 import { projectArtifactPath, redactText } from '../redaction/index.ts';
+import { projectAndroidIntentForReplay } from '../android-intent.ts';
+import { projectWindowsOutputPath, rootedOutputPath, validateOutputRoot } from '../output-root.ts';
 import { evaluateAssertion, loadScenarioFromPath, validateScenario } from '../replay/index.ts';
 import type { QaObservation, QaSemanticNode } from '../session/adapter.ts';
 import {
@@ -166,6 +168,21 @@ function durableAction(
   driver: QaDriverKind,
 ): DurableAction | QaExportExclusion {
   const action = recorded.action;
+  if (action.kind === 'android_intent') {
+    if (driver !== 'android') return exclusion(recorded, 'DRIVER_MISMATCH', 'Android intent actions require the Android driver.');
+    try {
+      const payload = {
+        component: action.component,
+        ...(action.action === undefined ? {} : { action: action.action }),
+        ...(action.extras === undefined ? {} : { extras: action.extras }),
+      };
+      const intent = projectAndroidIntentForReplay(payload);
+      if (JSON.stringify(intent) !== JSON.stringify(payload)) return exclusion(recorded, 'ACTION_PAYLOAD_REDACTED', 'Android intent payload changed during validation.');
+      return { action: { kind: 'android_intent', ...intent }, target: null };
+    } catch {
+      return exclusion(recorded, 'ACTION_PAYLOAD_INVALID', 'The Android intent action was not valid.');
+    }
+  }
   if (action.kind === 'navigate') {
     return { action: { kind: 'navigate', url: action.url }, target: null };
   }
@@ -1380,6 +1397,7 @@ function normalizeIntent(value: string): string {
 
 function intentFor(action: QaScenarioAction): string {
   if (action.kind === 'navigate') return 'Navigate to the recorded URL.';
+  if (action.kind === 'android_intent') return 'Launch Android component ' + action.component + ' with the recorded action and extras.';
   if (action.kind === 'scroll') {
     if ('target' in action) return 'Scroll to "' + predicateName(action.target) + '".';
     return 'Scroll the viewport ' + action.direction + (action.amount === undefined ? '.' : ' by ' + String(action.amount) + '.');
@@ -1863,6 +1881,11 @@ function buildScenario(
     },
     target: {
       launch: trajectory.launch,
+      ...(trajectory.androidIntent === null ? {} : {
+        component: trajectory.androidIntent.component,
+        ...(trajectory.androidIntent.action === undefined ? {} : { androidAction: trajectory.androidIntent.action }),
+        ...(trajectory.androidIntent.extras === undefined ? {} : { extras: { ...trajectory.androidIntent.extras } }),
+      }),
       ...(trajectory.windowTitle === null ? {} : { windowTitle: trajectory.windowTitle }),
       ...(trajectory.deviceId === null ? {} : { deviceId: trajectory.deviceId }),
     },
@@ -1883,12 +1906,22 @@ function inside(root: string, candidate: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-async function safeOutputPath(options: QaRecordExportOptions): Promise<{
+/** @internal Exported for isolated output-root contract tests; not an MCP tool. */
+export async function safeOutputPath(options: QaRecordExportOptions): Promise<{
   actual: string;
   projected: string;
 }> {
   if (typeof options.outputPath !== 'string' || options.outputPath.trim() === '') {
     throw new TypeError('qa_record_export output_path must be a non-empty string');
+  }
+  const explicitRoot = await validateOutputRoot(options.exportRoot);
+  if (explicitRoot !== null) {
+    const actual = await rootedOutputPath(explicitRoot, options.outputPath);
+    const workspace = await realpath(resolve(options.workspaceRoot ?? process.cwd()));
+    const temp = await realpath(resolve(options.tempRoot ?? tmpdir()));
+    const artifacts = join(workspace, '.dsh-qa-artifacts-root');
+    const roots = { workspace, temp, artifacts };
+    return { actual, projected: process.platform === 'win32' ? projectWindowsOutputPath(actual, roots) : projectArtifactPath(actual, roots) };
   }
   const requested = resolve(options.outputPath);
   if (!requested.endsWith('.json')) throw new Error('qa_record_export output_path must end in .json');
@@ -1908,7 +1941,8 @@ async function safeOutputPath(options: QaRecordExportOptions): Promise<{
     if (code !== 'ENOENT') throw error;
   }
   const artifacts = join(workspace, '.dsh-qa-artifacts-root');
-  const projected = projectArtifactPath(actual, { workspace, temp, artifacts });
+  const roots = { workspace, temp, artifacts };
+  const projected = projectArtifactPath(actual, roots);
   return { actual, projected };
 }
 

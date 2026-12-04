@@ -19,12 +19,13 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AndroidQaBackend, AndroidQaNode } from '@zseven-w/dsh-android/driver';
+import { androidIntentArgs, androidIntentFromStart, validateAndroidIntentConfig } from '../android-intent.ts';
 import type {
   QaStartOptions,
   QaObserveOptions,
 } from '../session/adapter.ts';
 import type { MobileForegroundResult, MobileNativeObservation, MobileOwnerSession, MobileRawNode } from './mobile.ts';
-import { MobileAdapterBase, QaCodeError } from './mobile.ts';
+import { acceptedDispatchReceipt, MobileAdapterBase, QaCodeError } from './mobile.ts';
 
 function clean(value: string | undefined): string {
   return value === undefined ? '' : value.trim();
@@ -55,8 +56,19 @@ export class AndroidAdapter extends MobileAdapterBase {
     return packageName;
   }
 
-  protected async launchApp(deviceId: string, appId: string): Promise<void> {
-    await this.#backend.launchApp(deviceId, appId);
+  protected async launchApp(deviceId: string, appId: string, options?: QaStartOptions): Promise<void> {
+    const intent = androidIntentFromStart(options ?? {});
+    if (intent === null) {
+      await this.#backend.launchApp(deviceId, appId);
+      return;
+    }
+    await this.#backend.toolchain.shell(deviceId, androidIntentArgs(intent));
+  }
+
+  protected async launchIntent(deviceId: string, action: Extract<import('../session/adapter.ts').QaAction, { kind: 'android_intent' }>): Promise<import('../session/adapter.ts').QaActionReceipt> {
+    const intent = validateAndroidIntentConfig({ component: action.component, ...(action.action === undefined ? {} : { action: action.action }), ...(action.extras === undefined ? {} : { extras: action.extras }) });
+    await this.#backend.toolchain.shell(deviceId, androidIntentArgs(intent));
+    return acceptedDispatchReceipt(undefined, 'Android am start returned; the next observation decides the business outcome.');
   }
 
   protected async readNativeObservation(

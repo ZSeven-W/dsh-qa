@@ -105,6 +105,9 @@ export function scenarioStartOptions(
   if (scenario.meta.driver === 'android') {
     return {
       packageName: launch,
+      ...(scenario.target.component === undefined ? {} : { component: scenario.target.component }),
+      ...(scenario.target.androidAction === undefined ? {} : { action: scenario.target.androidAction }),
+      ...(scenario.target.extras === undefined ? {} : { extras: scenario.target.extras }),
       ...(deviceOverride === undefined && scenario.target.deviceId === undefined
         ? {}
         : { deviceId: deviceOverride ?? scenario.target.deviceId as string }),

@@ -35,6 +35,7 @@ import {
 } from './replay/index.ts'
 import type { ReplayDriverLoaders } from './replay/index.ts'
 import { writeReports } from './reporters/index.ts'
+import { validateOutputRoot } from './output-root.ts'
 import { captureLatestVisual, QaSessionManager, settleStartOverride, toLosslessJson } from './session/index.ts'
 import type { QaAction, QaApprovalGate, QaDriverAdapter, QaVisualObserveOptions } from './session/adapter.ts'
 import type { QaSettlePolicy } from './session/settle.ts'
@@ -509,6 +510,10 @@ interface SessionStartArgs {
   device_id?: string
   /** Android-only: package identity (bundle_id is accepted as an alias). */
   package_name?: string
+  /** Android-only explicit component; never resolved through monkey. */
+  component?: string
+  android_action?: string
+  extras?: Record<string, string>
   pid?: number
   window_number?: number
   window_title?: string
@@ -534,7 +539,10 @@ interface ObserveArgs {
 interface ActArgs {
   owner?: string
   action: 'click' | 'fill' | 'press' | 'navigate' | 'focus' | 'type' | 'key' | 'scroll' | 'select' | 'hover'
-    | 'visual_click' | 'visual_drag' | 'visual_scroll'
+    | 'visual_click' | 'visual_drag' | 'visual_scroll' | 'android_intent'
+  component?: string
+  android_action?: string
+  extras?: Record<string, string>
   ref?: string
   text?: string
   key?: string
@@ -606,6 +614,7 @@ interface RecordExportArgs {
   name?: string
   description?: string
   overwrite?: boolean
+  export_root?: string
 }
 
 interface StopArgs {
@@ -633,6 +642,9 @@ export function createQaTools(host: QaToolHost): QaTools {
       bundle_id: strProp,
       device_id: strProp,
       package_name: strProp,
+      component: strProp,
+      android_action: strProp,
+      extras: { type: 'object', additionalProperties: { type: 'string' } },
       pid: intProp,
       window_number: intProp,
       window_title: strProp,
@@ -660,6 +672,9 @@ export function createQaTools(host: QaToolHost): QaTools {
         ...(driver === 'ios' && args.bundle_id !== undefined ? { bundleId: args.bundle_id } : {}),
         ...(driver === 'android' && args.package_name !== undefined ? { packageName: args.package_name } : {}),
         ...(driver === 'android' && args.bundle_id !== undefined ? { packageName: args.bundle_id } : {}),
+        ...(driver === 'android' && args.component !== undefined ? { component: args.component } : {}),
+        ...(driver === 'android' && args.android_action !== undefined ? { action: args.android_action } : {}),
+        ...(driver === 'android' && args.extras !== undefined ? { extras: args.extras } : {}),
         ...(driver === 'computer' && args.bundle_id !== undefined ? { bundleId: args.bundle_id } : {}),
         ...(args.pid === undefined ? {} : { pid: args.pid }),
         ...(args.window_number === undefined ? {} : { windowNumber: args.window_number }),
@@ -707,7 +722,7 @@ export function createQaTools(host: QaToolHost): QaTools {
     parameters: closedObject({
       owner: strProp,
       action: enumOf('click', 'fill', 'press', 'navigate', 'focus', 'type', 'key', 'scroll', 'select', 'hover',
-        'visual_click', 'visual_drag', 'visual_scroll'),
+        'visual_click', 'visual_drag', 'visual_scroll', 'android_intent'),
       ref: strProp,
       text: strProp,
       key: strProp,
@@ -720,6 +735,9 @@ export function createQaTools(host: QaToolHost): QaTools {
       to_description: strProp,
       capture_sha256: strProp,
       observation_id: strProp,
+      component: strProp,
+      android_action: strProp,
+      extras: { type: 'object', additionalProperties: { type: 'string' } },
       point: closedObject({ x: intProp, y: intProp }, ['x', 'y']),
       to: closedObject({ x: intProp, y: intProp }, ['x', 'y']),
     }, ['action']),
@@ -733,7 +751,10 @@ export function createQaTools(host: QaToolHost): QaTools {
         return host.actVisual(owner, manager.session(owner), args, exec)
       }
       let action: QaAction
-      if (args.action === 'click') {
+      if (args.action === 'android_intent') {
+        if (args.component === undefined) throw new Error('qa_act android_intent requires an explicit component')
+        action = { kind: 'android_intent', component: args.component, ...(args.android_action === undefined ? {} : { action: args.android_action }), ...(args.extras === undefined ? {} : { extras: args.extras }) }
+      } else if (args.action === 'click') {
         if (args.ref === undefined) throw new Error('qa_act click requires ref')
         action = { kind: 'click', ref: args.ref }
       } else if (args.action === 'fill') {
@@ -792,7 +813,7 @@ export function createQaTools(host: QaToolHost): QaTools {
         if (args.ref === undefined) throw new Error('qa_act hover requires ref')
         action = { kind: 'hover', ref: args.ref }
       } else {
-        throw new Error('qa_act action must be click, fill, press, navigate, focus, type, key, scroll, select, or hover')
+        throw new Error('qa_act action must be click, fill, press, navigate, focus, type, key, scroll, select, hover, visual_click, visual_drag, visual_scroll, or android_intent')
       }
       return manager.session(owner).act(action)
     },
@@ -936,6 +957,7 @@ export function createQaTools(host: QaToolHost): QaTools {
       name: strProp,
       description: strProp,
       overwrite: { type: 'boolean' },
+      export_root: strProp,
     }, ['output_path']),
     output: outputFor(),
     timeoutMs: 15_000,
@@ -947,6 +969,7 @@ export function createQaTools(host: QaToolHost): QaTools {
         ...(args.name === undefined ? {} : { name: args.name }),
         ...(args.description === undefined ? {} : { description: args.description }),
         ...(args.overwrite === undefined ? {} : { overwrite: args.overwrite }),
+        ...(args.export_root === undefined ? {} : { exportRoot: args.export_root }),
       })
     },
     presentCall: () => ({ card: 'generic', title: 'Export QA record' }),
@@ -966,6 +989,8 @@ export function createQaTools(host: QaToolHost): QaTools {
     timeoutMs: 300_000,
     isConcurrencySafe: () => false,
     async execute(args, exec) {
+      // Validate an explicit report root BEFORE launching any driver.
+      const outputRoot = await validateOutputRoot(args.outputDir, 'outputDir')
       const scenario = loadScenarioFromPath(args.scenario)
       // One driver factory seam for every driver kind: browser and computer
       // (and later ios/android) route through loadReplayDriver, so the Cordis
@@ -984,8 +1009,8 @@ export function createQaTools(host: QaToolHost): QaTools {
           ...(host.approvalGate(exec) === undefined ? {} : { approval: host.approvalGate(exec) as QaApprovalGate }),
           ...host.settleOptions(),
         })
-        if (args.outputDir !== undefined) {
-          await writeReports(report, { directory: args.outputDir })
+        if (outputRoot !== null) {
+          await writeReports(report, { directory: outputRoot })
         }
         return report
       } finally {

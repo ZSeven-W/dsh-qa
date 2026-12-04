@@ -22,6 +22,7 @@ import type {
   QaVisualAssertion,
 } from '../contracts.ts';
 import { LoginStateError, validateLoginStateConfig, type QaLoginStateConfig } from '../loginState.ts';
+import { validateAndroidIntentConfig } from '../android-intent.ts';
 
 export class ScenarioValidationError extends Error {
   readonly position: string;
@@ -97,7 +98,7 @@ const ASSERTION_KINDS: readonly QaAssertionKind[] = ['node-present', 'node-absen
 const ROOT_FIELDS = ['schemaVersion', 'meta', 'target', 'steps', 'assertions', 'advisory'] as const;
 const META_FIELDS = ['name', 'description', 'driver', 'createdAt', 'notes', 'settle'] as const;
 const SETTLE_OVERRIDE_FIELDS = ['budgetMs', 'quietMs', 'postChangeQuietMs', 'intervalMs', 'adaptiveBudgetMs'] as const;
-const TARGET_FIELDS = ['launch', 'loginState', 'windowTitle', 'deviceId'] as const;
+const TARGET_FIELDS = ['launch', 'loginState', 'windowTitle', 'deviceId', 'component', 'androidAction', 'extras'] as const;
 // QA-BL-067: the recorded record-time proof refusal rides on the step
 // (additive; schemaVersion stays 1) so report.md step lines can surface it.
 const STEP_FIELDS = ['index', 'intent', 'action', 'assert', 'escalationRefused'] as const;
@@ -228,8 +229,23 @@ function validateTarget(value: unknown, position: string, driver: QaDriverKind):
     if (driver !== 'ios' && driver !== 'android') fail(position + '.deviceId', 'mobile-only field');
     deviceId = expectNonEmptyString(obj.deviceId, position + '.deviceId');
   }
+  let androidIntent: Pick<QaScenarioTarget, 'component' | 'androidAction' | 'extras'> | undefined;
+  if (obj.component !== undefined || obj.androidAction !== undefined || obj.extras !== undefined) {
+    if (driver !== 'android') fail(position, 'component/androidAction/extras are Android-only fields');
+    try {
+      const intent = validateAndroidIntentConfig({
+        component: obj.component,
+        ...(obj.androidAction === undefined ? {} : { action: obj.androidAction }),
+        ...(obj.extras === undefined ? {} : { extras: obj.extras }),
+      }, position);
+      androidIntent = { component: intent.component, ...(intent.action === undefined ? {} : { androidAction: intent.action }), ...(intent.extras === undefined ? {} : { extras: intent.extras }) };
+    } catch (error) {
+      fail(position, error instanceof Error ? error.message : 'invalid Android intent');
+    }
+  }
   return {
     launch,
+    ...(androidIntent === undefined ? {} : androidIntent),
     ...(loginState === undefined ? {} : { loginState }),
     ...(windowTitle === undefined ? {} : { windowTitle }),
     ...(deviceId === undefined ? {} : { deviceId }),
@@ -271,9 +287,19 @@ function validateNodeValueExpectation(value: unknown, position: string): { role?
   return out;
 }
 
-function validateAction(value: unknown, position: string): QaScenarioAction {
+function validateAction(value: unknown, position: string, driver: QaDriverKind): QaScenarioAction {
   const obj = expectObject(value, position);
   const kind = expectNonEmptyString(obj.kind, position + '.kind');
+  if (kind === 'android_intent') {
+    if (driver !== 'android') fail(position, 'android_intent is Android-only');
+    assertKnownFields(obj, ['kind', 'component', 'extras', 'action'], position);
+    try {
+      const intent = validateAndroidIntentConfig({ component: obj.component, ...(obj.extras === undefined ? {} : { extras: obj.extras }), ...(obj.action === undefined ? {} : { action: obj.action }) }, position);
+      return { kind: 'android_intent', ...intent };
+    } catch (error) {
+      fail(position, error instanceof Error ? error.message : 'invalid Android intent');
+    }
+  }
   if (kind === 'click') {
     assertKnownFields(obj, ['kind', 'target'], position);
     return { kind: 'click', target: validatePredicate(obj.target, position + '.target') };
@@ -553,7 +579,7 @@ function validateAdvisory(value: unknown, position: string): QaVisualAssertion[]
   return arr.map((item, i) => validateVisualAssertion(item, position + '[' + i + ']'));
 }
 
-function validateStep(value: unknown, position: string): QaStep {
+function validateStep(value: unknown, position: string, driver: QaDriverKind): QaStep {
   const obj = expectObject(value, position);
   assertKnownFields(obj, STEP_FIELDS, position);
   const indexValue = obj.index;
@@ -561,7 +587,7 @@ function validateStep(value: unknown, position: string): QaStep {
     fail(position + '.index', 'expected a positive integer');
   }
   const intent = expectNonEmptyString(obj.intent, position + '.intent');
-  const action = validateAction(obj.action, position + '.action');
+  const action = validateAction(obj.action, position + '.action', driver);
   const assert = validateAssertion(obj.assert, position + '.assert');
   // QA-BL-067: the recorded record-time proof refusal is additive — accepted
   // structurally (reason string, optional driver code) and returned verbatim
@@ -578,11 +604,11 @@ function validateStep(value: unknown, position: string): QaStep {
   return { index: indexValue, intent, action, assert, ...(escalationRefused === undefined ? {} : { escalationRefused }) };
 }
 
-function validateSteps(value: unknown, position: string): QaStep[] {
+function validateSteps(value: unknown, position: string, metaDriver: QaDriverKind): QaStep[] {
   const arr = expectArray(value, position);
   if (arr.length === 0) fail(position, 'expected at least one step');
   return arr.map((item, i) => {
-    const step = validateStep(item, position + '[' + i + ']');
+    const step = validateStep(item, position + '[' + i + ']', metaDriver);
     if (step.index !== i + 1) {
       fail(position + '[' + i + '].index', 'expected the 1-based step index to match its position');
     }
@@ -601,7 +627,7 @@ export function validateScenario(value: unknown): QaScenario {
   const schemaVersion = validateSchemaVersion(root.schemaVersion, 'schemaVersion');
   const meta = validateMeta(root.meta, 'meta');
   const target = validateTarget(root.target, 'target', meta.driver);
-  const steps = validateSteps(root.steps, 'steps');
+  const steps = validateSteps(root.steps, 'steps', meta.driver);
   const assertions = validateAssertions(root.assertions, 'assertions');
   const advisory = root.advisory === undefined ? undefined : validateAdvisory(root.advisory, 'advisory');
   return {
